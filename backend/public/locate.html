@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Source selection harness</title>
+<!--
+  A VERIFICATION HARNESS, NOT THE INTERFACE.
+
+  Deliberately unstyled and unanimated. Its whole job is to prove the
+  geolocation permission flow and the source ranking work end to end against a
+  real browser and the real API, before any of the real UI exists.
+
+  The real interface is a separate React + Vite app built to the motion rules in
+  CLAUDE.md. Nothing here should be carried into it.
+-->
+<style>
+  body { font: 14px/1.5 ui-monospace, monospace; max-width: 62rem; margin: 2rem auto; padding: 0 1rem; }
+  table { border-collapse: collapse; width: 100%; margin-top: .75rem; }
+  th, td { text-align: left; padding: .3rem .6rem; border-bottom: 1px solid #ddd; white-space: nowrap; }
+  th { font-weight: 600; }
+  .num { text-align: right; }
+  .selected { font-weight: 700; }
+  .rejected, .unavailable { color: #888; }
+  .note { color: #888; font-style: italic; white-space: normal; }
+  fieldset { margin-top: 1.5rem; }
+  h2 { font-size: 1rem; margin: 1.5rem 0 0; }
+  #status { padding: .5rem .75rem; background: #f4f4f4; }
+</style>
+</head>
+<body>
+<h1>Source selection harness</h1>
+<div id="status">Starting…</div>
+
+<fieldset>
+  <legend>If location is denied or unavailable</legend>
+  <input id="city" placeholder="City name" size="24">
+  <button id="search">Search</button>
+  <button id="forget">Forget saved location</button>
+  <div id="results"></div>
+</fieldset>
+
+<div id="out"></div>
+
+<script>
+const REMEMBERED = 'weather-app.location';
+const $ = (id) => document.getElementById(id);
+const status = (msg) => { $('status').textContent = msg; };
+
+/** Permission state is explicit, never inferred from a missing coordinate. */
+function locate() {
+  return new Promise((resolve) => {
+    if (!('geolocation' in navigator)) {
+      resolve({ state: 'unavailable', reason: 'this browser has no geolocation API' });
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => resolve({
+        state: 'granted',
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+        accuracyM: pos.coords.accuracy,
+      }),
+      (e) => resolve({
+        state: e.code === e.PERMISSION_DENIED ? 'denied' : 'unavailable',
+        reason: e.message,
+      }),
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 },
+    );
+  });
+}
+
+async function load(latitude, longitude, name) {
+  status(`Fetching ${latitude.toFixed(4)}, ${longitude.toFixed(4)} …`);
+  const q = new URLSearchParams({ lat: latitude, lon: longitude });
+  if (name) q.set('name', name);
+
+  const res = await fetch(`/api/forecast/best?${q}`);
+  const body = await res.json();
+
+  if (body.status === 'error') {
+    status(`Error: ${body.error.kind} — ${body.error.detail ?? body.error.reason ?? ''}`);
+    return;
+  }
+  render(body, res.headers.get('X-Cache'));
+}
+
+function render(body, cacheHeader) {
+  const { forecast, sources } = body.data;
+  const c = forecast.current;
+  const a = sources.agreement;
+
+  status(
+    `${sources.place.label} (${sources.place.source})  ·  ` +
+    `${c.temperatureC ?? '—'}${forecast.units.temperature ?? ''} from ${sources.selected.label}  ·  ` +
+    `X-Cache ${cacheHeader}`
+  );
+
+  const rows = sources.candidates.map((s) => `
+    <tr class="${s.status}">
+      <td class="${s.status === 'selected' ? 'selected' : ''}">${s.label}</td>
+      <td>${s.provider}</td>
+      <td class="num">${s.gridDistanceKm === null ? '—' : s.gridDistanceKm.toFixed(2) + ' km'}</td>
+      <td class="num">${s.nativeResolutionKm} km</td>
+      <td class="num">${s.temperatureC === null ? '—' : s.temperatureC}</td>
+      <td class="num">${s.gaps.length || ''}</td>
+      <td class="num">${s.score === null ? '—' : s.score.toFixed(2)}</td>
+      <td>${s.status}</td>
+      <td class="note">${s.note ?? ''}</td>
+    </tr>`).join('');
+
+  $('out').innerHTML = `
+    <h2>Sources consulted</h2>
+    <table>
+      <tr><th>Model</th><th>Provider</th><th class="num">Grid dist</th><th class="num">Grid</th>
+          <th class="num">Temp</th><th class="num">Gaps</th><th class="num">Score</th>
+          <th>Status</th><th>Note</th></tr>
+      ${rows}
+    </table>
+    <h2>Agreement</h2>
+    <p>${a
+      ? `${a.sourceCount} sources · median ${a.medianC}°C · spread ${a.minC}–${a.maxC}°C (${a.spreadC}°C) · rejection threshold ±${a.thresholdC}°C`
+      : 'too few sources answered for consensus to mean anything'}</p>
+    <h2>Missing fields</h2>
+    <p>${body.gaps.length ? body.gaps.map((g) => `${g.path} (${g.reason})`).join(', ') : 'none'}</p>`;
+}
+
+async function searchCity(name) {
+  const res = await fetch(`/api/geocode?q=${encodeURIComponent(name)}`);
+  const body = await res.json();
+  if (body.status === 'error') { status(`Search failed: ${body.error.kind}`); return; }
+
+  $('results').innerHTML = body.data.map((p, i) =>
+    `<div><button data-i="${i}">${p.name}${p.admin1 ? ', ' + p.admin1 : ''}${p.country ? ', ' + p.country : ''}</button></div>`
+  ).join('');
+
+  $('results').querySelectorAll('button').forEach((btn) => {
+    btn.onclick = () => {
+      const p = body.data[Number(btn.dataset.i)];
+      // Remembered so the denial path is a one-time cost, not a recurring one.
+      localStorage.setItem(REMEMBERED, JSON.stringify({
+        latitude: p.latitude, longitude: p.longitude, name: p.name,
+      }));
+      $('results').innerHTML = '';
+      load(p.latitude, p.longitude, p.name);
+    };
+  });
+}
+
+$('search').onclick = () => searchCity($('city').value.trim());
+$('city').onkeydown = (e) => { if (e.key === 'Enter') $('search').click(); };
+$('forget').onclick = () => { localStorage.removeItem(REMEMBERED); status('Saved location cleared. Reload to be asked again.'); };
+
+(async () => {
+  const saved = localStorage.getItem(REMEMBERED);
+  if (saved) {
+    const p = JSON.parse(saved);
+    status(`Using saved location: ${p.name}`);
+    load(p.latitude, p.longitude, p.name);
+    return;
+  }
+
+  status('Requesting location permission…');
+  const fix = await locate();
+
+  if (fix.state === 'granted') {
+    load(fix.latitude, fix.longitude, null);
+  } else {
+    status(`Location ${fix.state}: ${fix.reason}. Search for a city below — it will be remembered.`);
+  }
+})();
+</script>
+</body>
+</html>

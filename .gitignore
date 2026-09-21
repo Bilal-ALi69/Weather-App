@@ -1,7 +1,7 @@
-node_modules/
+backend/.cache/
 dist/
 .env
 .env.local
 *.log
-backend/.cache/
+node_modules/
 __pycache__/

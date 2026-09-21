@@ -1,4 +1,6 @@
+import { join } from 'node:path';
 import express from 'express';
+import { bestForecastHandler } from './routes/bestForecast';
 import { airQualityResource, forecastResource } from './routes/forecast';
 import { geocodeHandler } from './routes/geocode';
 
@@ -22,6 +24,12 @@ export function createServer() {
     res.json({ status: 'ok', uptimeSeconds: Math.round(process.uptime()) });
   });
 
+  // Serves backend/public, which holds the geolocation harness. The real
+  // interface is a separate Vite app; this exists so the permission flow can be
+  // exercised end to end before any of it is built.
+  app.use(express.static(join(process.cwd(), 'backend', 'public')));
+
+  app.get('/api/forecast/best', bestForecastHandler);
   app.get('/api/forecast', forecastResource.handler);
   app.get('/api/air-quality', airQualityResource.handler);
   app.get('/api/geocode', geocodeHandler);
