@@ -5,3 +5,8 @@ dist/
 *.log
 node_modules/
 __pycache__/
+.vite/
+coverage/
+.DS_Store
+.idea/
+.vscode/
